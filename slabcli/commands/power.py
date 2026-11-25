@@ -1,22 +1,24 @@
-"""start / stop / restart / status: control or check an environment's servers."""
+import argparse
 from slabcli import config
-from slabcli.common import cli
-from slabcli.core import ptero
+from slabcli.core.ptero import stop_servers, start_servers, restart_servers
 
-STATE_COLORS = {"running": cli.GREEN, "offline": cli.RED}
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add options for the stop, start and restart subcommands - they have none yet, besides their target."""
+    pass
 
+def stop(args):
+    """Stop every server in the target environment (production or staging)."""
+    return stop_servers(get_servers(args.target))
 
-def run(args):
-    servers = config.servers(config.load(), args.target)
-    cli.out(f"Sending {args.signal} to the {args.target.capitalize()} servers: {', '.join(servers)}")
-    if not ptero.power(args.target, servers, args.signal):
-        raise cli.Abort("Check the servers in the panel")
+def start(args):
+    """Start every server in the target environment (production or staging)."""
+    return start_servers(get_servers(args.target))
 
+def restart(args):
+    """Restart every server in the target environment (production or staging)."""
+    return restart_servers(get_servers(args.target))
 
-def status(args):
-    cfg = config.load()
-    for env in [args.target] if args.target else config.ENVIRONMENTS:
-        cli.out(env.capitalize(), cli.BOLD)
-        for name, server_id in config.servers(cfg, env).items():
-            state = ptero.get_state(server_id)
-            cli.out(f"  {config.label(env, name):<18}{cli.style(state, STATE_COLORS.get(state, cli.YELLOW))}")
+def get_servers(server_type):
+    """Return the {name: uuid} servers that config.yml lists for an environment, e.g. "staging"."""
+    cfg = config.load_config()
+    return cfg["servers"].get(server_type, {})

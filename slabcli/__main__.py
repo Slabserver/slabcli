@@ -1,59 +1,55 @@
 import argparse
-import sys
+from slabcli.commands import power, push, pull
+from slabcli.common.cli import clifmt
 
-from slabcli import __version__, config
-from slabcli.commands import power, pull, push
-from slabcli.common import cli
+def main():
+    """Run SlabCLI: read the subcommand and options it was given, then run that subcommand."""
+    # Create the parser
+    parser = argparse.ArgumentParser(
+        prog='slabcli',
+        description='Slabserver CLI for managing server state',
+    )
 
-EXAMPLES = """examples:
-  slabcli pull --dry-run > pull.log   preview a pull, saving the output to a file
-  slabcli push                        push Staging to Production (asks before changing anything)
-  slabcli status                      show which servers are running
-  slabcli restart staging             restart every Staging server
-"""
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(prog="slabcli", description="Slabserver CLI for managing server state",
-                                     epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     add_subcommands(parser)
-    args = parser.parse_args(argv)
+    args = parser.parse_args()
 
-    title = " ".join(filter(None, (args.subcommand, getattr(args, "target", None))))
-    if getattr(args, "dry_run", False):
-        title += " [DRY RUN]"
-    cli.out(f"\nSlabCLI | {title}\n", cli.BOLD, cli.MAGENTA)
-    try:
-        args.func(args)
-    except cli.Abort as e:
-        cli.error(str(e))
-        sys.exit(1)
-    except KeyboardInterrupt:
-        cli.error("\nInterrupted")
-        sys.exit(130)
+    print(clifmt.HEADER + f'\nSlabCLI | {args.subcommand}\n')
 
+    args.func(args)
 
-def add_subcommands(parser):
-    subparsers = parser.add_subparsers(title="subcommands", dest="subcommand", required=True)
+def add_subcommands(parser: argparse.ArgumentParser):
+    """Set up the push, pull, stop, start and restart subcommands, each with its options and the function that runs it."""
+    subparsers = parser.add_subparsers(title='subcommands', dest='subcommand', required=True)
 
-    for name, command, summary in (("push", push, "Push state of Staging to Production"),
-                                   ("pull", pull, "Pull state of Production to Staging")):
-        subparser = subparsers.add_parser(name, help=summary, description=summary)
-        command.add_arguments(subparser)
-        subparser.set_defaults(func=command.run)
+    # Push subcommand
+    push_parser = subparsers.add_parser('push', help='Push state of Staging to Production')
+    push.add_arguments(push_parser)
+    push_parser.set_defaults(func=push.run)
 
-    for signal in ("start", "stop", "restart"):
-        summary = f"{signal.capitalize()} Staging or Production servers"
-        subparser = subparsers.add_parser(signal, help=summary, description=summary)
-        subparser.add_argument("target", choices=config.ENVIRONMENTS, help=f"servers to {signal}")
-        subparser.set_defaults(func=power.run, signal=signal)
+    # Pull subcommand
+    pull_parser = subparsers.add_parser('pull', help='Pull state of Production to Staging')
+    pull.add_arguments(pull_parser)
+    pull_parser.set_defaults(func=pull.run)
 
-    summary = "Show whether each server is running"
-    subparser = subparsers.add_parser("status", help=summary, description=summary)
-    subparser.add_argument("target", choices=config.ENVIRONMENTS, nargs="?", help="only show these servers")
-    subparser.set_defaults(func=power.status)
+    # Stop subcommand
+    stop_parser = subparsers.add_parser('stop', help='Stop Staging or Production servers')
+    stop_parser.add_argument("target", choices=["production", "staging"], help="Servers to stop")
+    power.add_arguments(stop_parser)
+    stop_parser.set_defaults(func=power.stop)
 
+    # Start subcommand
+    start_parser = subparsers.add_parser('start', help='Start Staging or Production servers')
+    start_parser.add_argument("target", choices=["production", "staging"], help="Servers to start")
+    power.add_arguments(start_parser)
+    start_parser.set_defaults(func=power.start)
 
-if __name__ == "__main__":
+    # Restart subcommand
+    start_parser = subparsers.add_parser('restart', help='Restart Staging or Production servers')
+    start_parser.add_argument("target", choices=["production", "staging"], help="Servers to restart")
+    power.add_arguments(start_parser)
+    start_parser.set_defaults(func=power.restart)
+
+# This goes last, so that add_subcommands exists by the time `python -m slabcli` runs main()
+if __name__ == '__main__':
     main()
+
