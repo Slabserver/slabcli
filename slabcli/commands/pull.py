@@ -1,97 +1,67 @@
+"""pull: reset Staging to a copy of Production."""
+import filecmp
 import os
-import argparse
-import hashlib
+
 from slabcli import config
-from slabcli.core import sync
-from datetime import datetime, timezone
-from slabcli.common.cli import clifmt, abort_cli
-from slabcli.core.ptero import restart_servers, are_servers_at_state
+from slabcli.common import cli
+from slabcli.core import ptero, sync
+
+JARS = {"proxy": "bungeecord.jar"}  # each server's jar, where it isn't server.jar
 
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument('--update-only', '-u', action='store_true', help='pull the config changes only, with no copying of files at all')
-    parser.add_argument('--force-reset', '-f', action='store_true', help='force Staging to be reset by Production even if .jar files differ')
-    parser.add_argument('--dry-run', '-y', action='store_true', help='skip prompts, and only show which changes would be pulled to Staging. Useful for writing to log files.')
+def add_arguments(parser):
+    parser.add_argument("-u", "--update-only", action="store_true",
+                        help="only update Staging's config files with values from config.yml - no servers are "
+                             "stopped and no files are copied")
+    parser.add_argument("-f", "--force-reset", action="store_true",
+                        help="pull even if Staging and Production run different server jars (e.g. mid-upgrade)")
+    sync.add_arguments(parser)
+
 
 def run(args):
-    cfg = config.load_config()
-    args.direction = sync.PULL
-
-    print_cmd_info(args,cfg)
-    
-    if not args.dry_run:
-        y = input(clifmt.WHITE + "Are you sure you wish to continue? (y/N) ")
-        if y != "y":
-            abort_cli(args.subcommand)
-        
-    sync.run(args, cfg)
-
-def print_cmd_info(args, cfg):
-    last_pull_files = cfg.get("meta", {}).get("last_pull_files")
-    last_pull_config_only = cfg.get("meta", {}).get("last_pull_cfg")
-
-    if last_pull_files:
-        ts_local = datetime.fromtimestamp(last_pull_files, tz=timezone.utc)
-        ts_readable = ts_local.strftime("%Y-%m-%d %H:%M:%S UTC")
-        print(clifmt.OKGREEN + f"Last update of all files/folders from Production to Staging occurred at: {ts_readable}")
-    if last_pull_config_only:
-        ts_local = datetime.fromtimestamp(last_pull_config_only, tz=timezone.utc)
-        ts_readable = ts_local.strftime("%Y-%m-%d %H:%M:%S UTC")
-        print(clifmt.OKCYAN + f"Last update of Staging config files from SlabCLI's config.yml occurred at: {ts_readable}")
-    print('')
+    cfg = config.load()
+    job = sync.Sync(sync.PULL, cfg, args)
+    sync.print_last_synced(cfg, sync.PULL)
+    job.describe()
 
     if args.update_only:
-        print(clifmt.WARNING + 'This will only update existing config files with values defined in SlabCLI\'s config.yml, as --update-only is set')
-        print(clifmt.BOLD + 'Are you certain that Staging has all required config files from Production?')
+        cli.warn("This will only update Staging's config files with values from config.yml, as --update-only is set")
+        cli.out("Are you certain that Staging has all required config files from Production?", cli.BOLD)
     else:
-        print(clifmt.WARNING + 'This will stop the Staging servers, pull the Slabserver files and folders from Production to Staging, and update files with values defined in SlabCLI\'s config.yml')
-        print(clifmt.BOLD + 'Please ensure you are ready for any Staging changes to be reset by Production')
-    print('')
+        cli.warn("This will stop the Staging servers, replace their files with Production's, and update config "
+                 "files with values from config.yml")
+        cli.out("Please ensure you are ready for any Staging changes to be reset by Production", cli.BOLD)
+        check_jars(job, args)
+    cli.out()
 
-    if not jar_files_match(cfg) and not args.update_only and not args.dry_run:
-        print(clifmt.FAIL + "Error: Staging and Production are using different server .jar files - Staging is likely being upgraded to a newer Minecraft version")
-        print(clifmt.FAIL + "A pull should follow a successful push - unless Staging is being reset, you are likely to override a Staging upgrade by mistake")
-        if not args.force_reset:
-            print(clifmt.FAIL + "If you are certain that this is what you are trying to do, run 'slabcli pull' with the --force-reset flag to bypass this error")
-            abort_cli(args.subcommand)
+    if not args.dry_run and not cli.confirm("Are you sure you wish to continue?"):
+        raise cli.Abort("Aborted - nothing was changed")
+    job.run()
 
-def jar_files_match(cfg):
-    jar_prefix = "/srv/daemon-data/"
-    jar_map = {
-        "proxy": "/bungeecord.jar",
-        "passage": "/server.jar",
-        "survival": "/server.jar",
-        "resource": "/server.jar"
-    }
 
-    for server, jar_name in jar_map.items():
-        prod_id = cfg["servers"].get("production", {}).get(server)
-        staging_id = cfg["servers"].get("staging", {}).get(server)
+def check_jars(job, args):
+    """Refuse to pull over a Staging whose server jars differ from Production's, as it's likely mid-upgrade."""
+    problems = []
+    for name, prod_id, staging_id in job.servers:
+        jar = JARS.get(name, "server.jar")
+        prod_jar, staging_jar = (os.path.join(ptero.server_dir(i), jar) for i in (prod_id, staging_id))
+        missing = [config.label(env, name) for env, path in (("production", prod_jar), ("staging", staging_jar))
+                   if not os.path.isfile(path)]
+        if missing:
+            problems.append(f"{' and '.join(missing)} {'has' if len(missing) == 1 else 'have'} no {jar}")
+        elif not filecmp.cmp(prod_jar, staging_jar, shallow=False):
+            problems.append(f"SMP {name} and test-{name} run different {jar} files")
+    if not problems:
+        return
 
-        if not prod_id or not staging_id:
-            return False
-
-        prod_jar = f"{jar_prefix}{prod_id}{jar_name}"
-        staging_jar = f"{jar_prefix}{staging_id}{jar_name}"
-
-        # Check file existence
-        if not os.path.exists(prod_jar): 
-            print(f"Missing jar for SMP {server}: {prod_jar}")
-            return False
-        if not os.path.exists(staging_jar):
-            print(f"Missing jar for test-{server}: {staging_jar}")
-            return False
-        if not files_match(prod_jar, staging_jar):
-            return False
-    return True
-
-def files_match(path1, path2):
-    return file_checksum(path1) == file_checksum(path2)
-
-def file_checksum(path, algo="sha256", chunk_size=8192):
-    h = hashlib.new(algo)
-    with open(path, "rb") as f:
-        while chunk := f.read(chunk_size):
-            h.update(chunk)
-    return h.hexdigest()
-
+    cli.error("Staging and Production aren't running the same server jars - Staging is likely being upgraded to a "
+              "newer Minecraft version:\n  " + "\n  ".join(problems))
+    cli.error("A pull should follow a successful push - unless Staging is being reset, you are likely to override "
+              "a Staging upgrade by mistake")
+    if args.force_reset:
+        cli.warn("Continuing anyway, as --force-reset is set")
+    elif args.dry_run:
+        cli.warn("A real pull would stop here, unless run with --force-reset")
+    else:
+        raise cli.Abort("If you are certain this is what you want, run 'slabcli pull --force-reset' to bypass "
+                        "this check")

@@ -1,19 +1,22 @@
-import argparse
+"""start / stop / restart / status: control or check an environment's servers."""
 from slabcli import config
-from slabcli.core.ptero import stop_servers, start_servers, restart_servers
+from slabcli.common import cli
+from slabcli.core import ptero
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
-    pass
+STATE_COLORS = {"running": cli.GREEN, "offline": cli.RED}
 
-def stop(args):
-    return stop_servers(get_servers(args.target))
 
-def start(args):
-    return start_servers(get_servers(args.target))
+def run(args):
+    servers = config.servers(config.load(), args.target)
+    cli.out(f"Sending {args.signal} to the {args.target.capitalize()} servers: {', '.join(servers)}")
+    if not ptero.power(args.target, servers, args.signal):
+        raise cli.Abort("Check the servers in the panel")
 
-def restart(args):
-    return restart_servers(get_servers(args.target))
 
-def get_servers(server_type):
-    cfg = config.load_config()
-    return cfg["servers"].get(server_type, {})
+def status(args):
+    cfg = config.load()
+    for env in [args.target] if args.target else config.ENVIRONMENTS:
+        cli.out(env.capitalize(), cli.BOLD)
+        for name, server_id in config.servers(cfg, env).items():
+            state = ptero.get_state(server_id)
+            cli.out(f"  {config.label(env, name):<18}{cli.style(state, STATE_COLORS.get(state, cli.YELLOW))}")

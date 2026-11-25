@@ -1,3 +1,4 @@
 slabcli.egg-info
 __pycache__
 config.yml
+config.yml.tmp
