@@ -1,6 +1,7 @@
 import yaml
 import logging
 from importlib.resources import files
+from slabcli.common.cli import Abort
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ def get_path_list(cfg, key):
     (which isn't a list, so would be checked letter by letter), would match every file."""
     paths = cfg["replacements"].get(key) or []
     if not isinstance(paths, list) or not all(isinstance(path, str) and path for path in paths):
-        raise ValueError(f"replacements.{key} in config.yml must be a list of paths, each on its own '- ' line")
+        raise Abort(f"replacements.{key} in config.yml must be a list of paths, each on its own '- ' line")
     return paths
 
 def compute_config_replacements(source_cfg, target_cfg):

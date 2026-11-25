@@ -3,8 +3,8 @@ import re
 import time
 import shutil
 from slabcli import config
-from slabcli.common.cli import clifmt, abort_cli
-from slabcli.core.ptero import stop_servers, restart_servers
+from slabcli.common.cli import Abort, clifmt
+from slabcli.core import ptero
 from slabcli.common.utils import file_has_extension, print_directory_contents, substring_in_string
 
 clicolor = clifmt.GREEN
@@ -19,6 +19,12 @@ SERVER_TYPE = {PUSH: "SMP ", PULL: "test-"}
 SERVER_DIRECTIONS = {PUSH: ("staging", "production"), PULL: ("production", "staging")}
 SERVER_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # each server folder's name
 
+# CoreProtect / MineProtect config files get their database port swapped too, to handle an unfortunate port issue we
+# created: the Staging port '3307' maps to '3306' in Production *except* for Coreprotect/Mineprotect, which uses '3308'.
+# This should be fixed in the future, and makes Marine very sad for it breaking the "Prod is Staging" philosophy.
+#TODO: remove this horrible edge case for CoreProtect/MineProtect in the future
+COREPROTECT_PORTS = {PUSH: {"3306": "3308", "3307": "3308"}, PULL: {"3306": "3307", "3308": "3307"}}
+
 def run(args, cfg):
     """Syncs Staging <-> Production servers depending on direction.
 
@@ -29,17 +35,10 @@ def run(args, cfg):
 
     # Determine source and destination servers and their replacement mappings,
     # based on sync direction (PUSH = staging → production, PULL = production → staging).
-    try:
-        source, dest = SERVER_DIRECTIONS[args.direction]
-    except KeyError:
-        raise ValueError(f"Unknown direction: {args.direction}")
-    
+    source, dest = SERVER_DIRECTIONS[args.direction]
+
     # Build list of paths to exclude from processing (e.g. world files or user-specified paths)
     exempt_paths = config.get_path_list(cfg, "exempt_" + args.direction + "_paths")
-    if args.direction == PUSH:
-        # Check the allowed paths too while nothing has been stopped yet - sync_push reads them for each server
-        for key in ("allowed_push_paths", "allowed_push_files", "allowed_push_filetypes"):
-            config.get_path_list(cfg, key)
 
     replacements, invalid_keys = config.compute_config_replacements(
         cfg["replacements"].get(source, {}),
@@ -47,9 +46,9 @@ def run(args, cfg):
     )
     # Validate that all necessary replacement keys are present and usable, and that there's something to replace
     if invalid_keys:
-        raise ValueError("Cannot update servers: fix the replacement keys in config.yml that are warned about above")
+        raise Abort("Cannot update servers: fix the replacement keys in config.yml that are warned about above")
     if not replacements:
-        raise ValueError(f"Cannot update servers: replacements.{source} and replacements.{dest} in config.yml have no differing values")
+        raise Abort(f"Cannot update servers: replacements.{source} and replacements.{dest} in config.yml have no differing values")
 
     source_servers = cfg["servers"].get(source, {})
     dest_servers = cfg["servers"].get(dest, {})
@@ -64,6 +63,10 @@ def run(args, cfg):
     print(clifmt.LIGHT_GRAY + "source_servers =", source_servers)
     print(clifmt.LIGHT_GRAY + "dest_servers =", dest_servers)
     print(clifmt.LIGHT_GRAY + "exempt paths =", exempt_paths)
+    if args.direction == PUSH:
+        # Reading these here also checks them before anything is stopped - sync_push reads them again for each server
+        for key in ("allowed_push_paths", "allowed_push_files", "allowed_push_filetypes"):
+            print(clifmt.LIGHT_GRAY + f"{key} =", config.get_path_list(cfg, key))
 
     if args.dry_run:
         global clicolor, print_prefix, should_sync
@@ -74,22 +77,16 @@ def run(args, cfg):
         time.sleep(3)
 
     if not args.update_only:
-    # Step 1: Stop destination servers via Pterodactyl API unless we're in update-only or dry-run mode,
-    # and don't change any files unless they've all stopped
-        if should_sync and not stop_servers(dest_servers):
-            print(clifmt.FAIL + f"No files were changed, as the {dest.capitalize()} servers didn't all stop")
-            abort_cli(args.subcommand)
+        # Step 1: Stop destination servers via Pterodactyl API unless we're in update-only or dry-run mode,
+        # and don't change any files unless they've all stopped
+        if should_sync and not ptero.power(dest, dest_servers, "stop"):
+            raise Abort(f"No files were changed, as the {dest.capitalize()} servers didn't all stop")
 
-    # Step 2: Sync files from source to destination unless we're in update-only mode
+        # Step 2: Sync files from source to destination unless we're in update-only mode
         sync_server_files(args, cfg, source_servers, dest_servers, exempt_paths)
 
-    # Step 3: Update server config files with any replacements
-    update_config_files(args, source_servers, dest_servers, replacements, exempt_paths, False)
-
-    # Step 3.5 Update CoreProtect / MineProtect config files, to handle an unfortunate port issue we created
-    # The Staging port '3307' maps to '3306' in Production *except* for Coreprotect/Mineprotect, which uses '3308'
-    # This should be fixed in the future, and makes Marine very sad for it breaking the "Prod is Staging" philosophy.
-    update_config_files(args, source_servers, dest_servers, replacements, exempt_paths, True)
+    # Step 3: Update server config files with any replacements, and CoreProtect / MineProtect's database port
+    update_config_files(args, source_servers, dest_servers, replacements, exempt_paths)
 
     # Step 4: Log or persist the timestamp of this sync operation
     if should_sync:
@@ -99,7 +96,7 @@ def run(args, cfg):
     if not args.dry_run:
         y = input(clifmt.WHITE + f"Would you like to restart the {dest.capitalize()} servers? (y/N) ")
         if y == "y":
-            restart_servers(dest_servers)
+            ptero.power(dest, dest_servers, "restart")
 
 def check_servers(source_servers, dest_servers):
     """Make sure a sync can only touch its servers' own folders, before anything is stopped or changed.
@@ -108,15 +105,15 @@ def check_servers(source_servers, dest_servers):
     missing or blank UUID would point the sync at /srv/daemon-data/ itself (which a pull would wipe), and a UUID
     copied into the wrong environment would sync a server with itself."""
     if source_servers.keys() != dest_servers.keys():
-        raise ValueError("Cannot sync: Production and Staging must list the same servers in config.yml")
+        raise Abort("Cannot sync: Production and Staging must list the same servers in config.yml")
     server_ids = list(source_servers.values()) + list(dest_servers.values())
     for server_id in server_ids:
         if not isinstance(server_id, str) or not SERVER_UUID.fullmatch(server_id):
-            raise ValueError(f"Cannot sync: {server_id!r} under servers in config.yml isn't a server UUID")
+            raise Abort(f"Cannot sync: {server_id!r} under servers in config.yml isn't a server UUID")
         if not os.path.isdir(PTERO_ROOT + server_id):
-            raise ValueError(f"Cannot sync: no server folder found at {PTERO_ROOT + server_id}")
+            raise Abort(f"Cannot sync: no server folder found at {PTERO_ROOT + server_id}")
     if len(set(server_ids)) != len(server_ids):
-        raise ValueError("Cannot sync: every server under servers in config.yml needs its own UUID")
+        raise Abort("Cannot sync: every server under servers in config.yml needs its own UUID")
 
 def sync_server_files(args, cfg, source_servers, dest_servers, exempt_paths):
     """Dispatch sync by direction (PULL or PUSH)."""
@@ -161,38 +158,29 @@ def sync_push(args, cfg, name, source_server_root, dest_server_root, exempt_push
     push_files = config.get_path_list(cfg, "allowed_push_files")
     push_filetypes = config.get_path_list(cfg, "allowed_push_filetypes")
 
-    print(clifmt.LIGHT_GRAY + f"Allowed paths: {push_paths}") 
-    print(clifmt.LIGHT_GRAY + f"Allowed files:", push_files) 
-    print(clifmt.LIGHT_GRAY + f"Allowed filetypes:", push_filetypes) 
-
     clear_directory_push(args, name, dest_server_root, push_paths, push_files)
 
     for root, dirs, files in os.walk(source_server_root):
-        rel_path = os.path.relpath(root, source_server_root)
-        dest_path = os.path.join(dest_server_root, '' if rel_path == '.' else rel_path)
-
         for file in files:
             source_file = os.path.join(root, file)
-            dest_file = os.path.join(dest_path, file)
+            rel_file = os.path.relpath(source_file, source_server_root)  # its path inside the server folder
+            dest_file = os.path.join(dest_server_root, rel_file)
 
-            if should_push_file(os.path.relpath(source_file, source_server_root), push_paths, push_filetypes, push_files, exempt_push_paths):
+            if should_push_file(rel_file, push_paths, push_filetypes, push_files, exempt_push_paths):
                 print(f"{print_prefix}Copying {SERVER_TYPE[args.direction]}{name} {source_file.removeprefix(PTERO_ROOT)} -> {dest_file.removeprefix(PTERO_ROOT)}")
                 if should_sync:
-                    os.makedirs(dest_path, exist_ok=True)
+                    os.makedirs(os.path.dirname(dest_file), exist_ok=True)
                     shutil.copy2(source_file, dest_file)
 
 
 def should_push_file(file, push_paths, push_filetypes, push_files, exempt_push_paths):
-    """Return True if a file should be pushed based on path, extension, and exemption rules.
+    """Return True if a file should be pushed: it's in an allowed folder, is an allowed file or has an allowed
+    filetype - and isn't in an exempt folder.
 
     file is its path inside the server folder, e.g. plugins/Plan/config.yml - not its full path, as the folders above
     it could match too (an allowed path like "data" would match every file in /srv/daemon-data/)."""
-    # Check that the file has a valid filetype, valid filename, or is part of a valid folder, in order to be pushed
-    if substring_in_string(push_paths, file) or substring_in_string(push_files, file) or file_has_extension(file, push_filetypes):
-            # Check that the file isn't part of an exempt folder
-            if not substring_in_string(exempt_push_paths, file):
-                return True
-    return False
+    allowed = substring_in_string(push_paths, file) or substring_in_string(push_files, file) or file_has_extension(file, push_filetypes)
+    return allowed and not substring_in_string(exempt_push_paths, file)
     
 def clear_directory_pull(args, directory, name):
     """Remove all files/dirs inside `directory` when pulling (full wipe)."""
@@ -207,10 +195,8 @@ def clear_directory_pull(args, directory, name):
             path = os.path.join(directory, item)
             if os.path.isfile(path) or os.path.islink(path):
                 os.remove(path)
-                pass
             elif os.path.isdir(path):
                 shutil.rmtree(path)
-                pass
 
 def clear_directory_push(args, name, directory, push_paths, push_files):
     """Remove allowed files/dirs inside `directory` when pushing (selective delete), along with every .jar and .old
@@ -238,16 +224,14 @@ def clear_directory_push(args, name, directory, push_paths, push_files):
                     os.remove(path)
 
 
-def update_config_files(args, source_servers, dest_servers, replacements, exempt_paths, coreprotect_edge_case: bool):
-    """Apply replacements to config files in destination folders, printing how many were updated.
+def update_config_files(args, source_servers, dest_servers, replacements, exempt_paths):
+    """Apply replacements to config files in destination folders - then CoreProtect/MineProtect's own database port
+    swap (see COREPROTECT_PORTS) - printing how many files were updated.
 
-    A dry run that isn't --update-only checks the source servers' files instead, as nothing has been copied yet.
-    With coreprotect_edge_case set, only CoreProtect/MineProtect's database ports are swapped."""
-
-    if coreprotect_edge_case:
-        print(clifmt.BROWN + f"{print_prefix}Looping again to handle Coreprotect/Mineprotect edge case... please fix these ports in the future...")
+    A dry run that isn't --update-only checks the source servers' files instead, as nothing has been copied yet."""
 
     print(clifmt.WHITE + f"{print_prefix}Updating config files...")
+    print(clifmt.BROWN + f"{print_prefix}Including the Coreprotect/Mineprotect port edge case... please fix these ports in the future...")
     count = 0  # Track how many files were (or would be) updated
 
     servers_to_check = servers_to_log = dest_servers
@@ -256,37 +240,28 @@ def update_config_files(args, source_servers, dest_servers, replacements, exempt
 
     # Loop over each server name in the destination server map
     for server_name in servers_to_check:
-        # Construct full path to the server's config files
-        print(clifmt.WHITE + f"{print_prefix}Checking {SERVER_TYPE[args.direction]}{server_name} server: " + PTERO_ROOT + servers_to_log[server_name])
+        check_server, log_server = servers_to_check[server_name], servers_to_log[server_name]
+        print(clifmt.WHITE + f"{print_prefix}Checking {SERVER_TYPE[args.direction]}{server_name} server: " + PTERO_ROOT + log_server)
 
         # Walk through all directories and files within the server path
-        for root, dirs, files in os.walk(PTERO_ROOT + servers_to_check[server_name]):
+        for root, dirs, files in os.walk(PTERO_ROOT + check_server):
             for filename in files:
                 if filename.endswith((".conf", ".txt", ".properties", ".yml", ".yaml")):
                     path = os.path.join(root, filename)
+                    changed = process_config_file(args, path, replacements, exempt_paths, check_server, log_server)
 
-                    if coreprotect_edge_case:
-                        if update_coreprotect_config_files(args, path, replacements, exempt_paths, servers_to_check[server_name], servers_to_log[server_name]):
-                            count += 1
-                    else:
-                        # Attempt to process the file; increment count if it changed
-                        if process_config_file(args, path, replacements, exempt_paths, servers_to_check[server_name], servers_to_log[server_name]):
-                            count += 1
+                    # CoreProtect/MineProtect's database port then needs a swap of its own
+                    if "/plugins/CoreProtect" in path or "/plugins/MineProtect" in path:
+                        if process_config_file(args, path, COREPROTECT_PORTS[args.direction], exempt_paths, check_server, log_server):
+                            changed = True
+
+                    if changed:
+                        count += 1
 
     # Summarize number of files updated or that would be updated
     f = "files" if count != 1 else "file" # Setup ternary vars for print
     print(f"{clicolor}{print_prefix}Updated " + f"{count} " + f)
 
-#TODO: remove this horrible edge case for CoreProtect/MineProtect in the future
-def update_coreprotect_config_files(args, path, replacements, exempt_paths, check_server, log_server):
-    """Set the database port in a CoreProtect/MineProtect config file to the destination's: 3308 in Production and
-    3307 in Staging, unlike every other plugin's. Returns True if the file was (or would be) changed."""
-    if "/plugins/CoreProtect" in path or "/plugins/MineProtect" in path:
-        # CoreProtect/Mineprotect MUST end up as 3308 in Prod, 3307 in Staging. This new replacement dict handles dry-run and a real run.
-        r = {"3306":"3308","3307":"3308"} if args.direction == PUSH else {"3306":"3307","3308":"3307"}
-        if process_config_file(args, path, r, exempt_paths, check_server, log_server): return True
-        else: return False
-    
 
 def process_config_file(args, path, replacements, exempt_paths, check_server, log_server):
     """Apply replacements to a config file if changes are needed. Returns True if it was (or would be) changed.
@@ -303,32 +278,23 @@ def process_config_file(args, path, replacements, exempt_paths, check_server, lo
     pattern = replacements_regex(replacements)
     found = pattern.findall(content)
     new_content = pattern.sub(lambda match: replacements[match.group()], content)
+    if new_content == content:
+        return False
+
+    rel_path = os.path.relpath(path, PTERO_ROOT + check_server)  # the file's path inside its server folder
+    print_path = os.path.join(log_server, rel_path)  # e.g. <server uuid>/plugins/Plan/config.yml
+    if substring_in_string(exempt_paths, rel_path):
+        print(clifmt.LIGHT_GRAY + f"{print_prefix}Skipping {print_path} as it contains an excluded directory or filetype")
+        return False
+
+    # The values include passwords and tokens, so without --verbose, only say how many changed
     changes = [key + " -> " + value for key, value in replacements.items() if key in found]
-
-    # Only continue if changes were made.
-    if new_content != content:
-
-        # Resolve short path for concise console logging
-        print_path = path.removeprefix(PTERO_ROOT).replace(check_server, log_server)
-
-        # Check if the file's path (inside its server folder, as with pushes) should be exempted from processing.
-        if substring_in_string(exempt_paths, os.path.relpath(path, PTERO_ROOT + check_server)):
-                print(clifmt.LIGHT_GRAY +
-                    f"{print_prefix}Skipping {print_path} as it contains an excluded directory or filetype"
-                )
-        else:
-            # The values include passwords and tokens, so without --verbose, only say how many changed
-            shown_changes = ', '.join(changes) if args.verbose else len(changes)
-            print(clicolor +
-                f"{print_prefix}Writing new content to {print_path} (changes: {shown_changes})"
-            )
-            if should_sync:
-                with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-                    f.write(new_content)
-            # Return True to indicate that changes were made.
-            return True
-    # Return False if no changes were made.
-    return False
+    shown_changes = ", ".join(changes) if args.verbose else len(changes)
+    print(clicolor + f"{print_prefix}Writing new content to {print_path} (changes: {shown_changes})")
+    if should_sync:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.write(new_content)
+    return True
 
 
 def replacements_regex(replacements):

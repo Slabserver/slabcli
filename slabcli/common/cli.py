@@ -40,6 +40,10 @@ if not sys.stdout.isatty():
     for code in [name for name in vars(clifmt) if not name.startswith("_")]:
         setattr(clifmt, code, "")
 
+class Abort(Exception):
+    """Raised to stop SlabCLI over an expected problem, like a mistake in config.yml or a server that won't stop.
+    main() prints its message instead of a traceback, then aborts."""
+
 def abort_cli(subcommand: str):
     """Print that SlabCLI is aborting (and which subcommand, if given), then exit with an error code."""
     if subcommand != "":
