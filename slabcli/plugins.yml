@@ -1,0 +1,69 @@
+# Where `slabcli bump plugins` downloads each plugin from, keyed by the name in its plugin.yml / bungee.yml (in any
+# case). A plugin is bumped on every server that already has it, and plugins that aren't listed are left as they are.
+#
+#   modrinth: <project>    the newest version on Modrinth that's marked as working on the servers' Minecraft version
+#   github: <owner/repo>   the newest release on GitHub - add asset: <regex> to pick its .jar, if it has several
+#   url: <link>            a link that always serves the newest .jar, e.g. a Jenkins lastSuccessfulBuild
+#   spigot: <resource id>  paid plugins - this only checks for a newer version, as only a logged-in browser can
+#                          download them, then `slabcli bump plugins <target> --file <jar>` installs it
+
+# Modrinth
+AxiomPaper:
+  modrinth: axiom-paper-plugin
+Chunky:
+  modrinth: chunky
+DiscordSRV:
+  modrinth: discordsrv
+EntityDetection:
+  modrinth: entitydetection
+F3F4Perms:
+  modrinth: f3f4perms
+InventoryRollbackPlus:
+  modrinth: inventoryrollbackplus
+LuckPerms:
+  modrinth: luckperms
+NBTAPI:
+  modrinth: nbtapi
+OpenInv:
+  modrinth: openinv
+packetevents:
+  modrinth: packetevents
+Pl3xMap:
+  modrinth: pl3xmap
+Pl3xMapExtras:
+  modrinth: pl3xmapextras
+PlaceholderAPI:
+  modrinth: placeholderapi
+TAB:
+  modrinth: tab-was-taken
+TAB-Bridge:
+  modrinth: tab-bridge
+WorldEdit:
+  modrinth: worldedit
+WorldGuard:
+  modrinth: worldguard
+
+# GitHub
+Plan:
+  github: plan-player-analytics/Plan
+  asset: 'Plan-.*\.jar'  # each release also has a PlanFabric .jar
+VentureChat:
+  github: Aust1n46/VentureChat
+# CoreProtect's own releases on GitHub (PlayPro/CoreProtect) have no .jar, so it's built from our fork - whose branch
+# may need some changes by hand, and a release with the .jar, before this can be uncommented
+# CoreProtect:
+#   github: Slabserver/CoreProtect
+
+# Links to the newest build
+ProtocolLib:
+  url: https://ci.dmulloy2.net/job/ProtocolLib/lastSuccessfulBuild/artifact/build/libs/ProtocolLib.jar
+spark:
+  url: https://sparkapi.lucko.me/download/bungeecord  # only on the proxy, as Paper has spark built in
+
+# Paid plugins on Spigot
+HuskSync:
+  spigot: 97144
+PlotSquared:
+  spigot: 77506
+PremiumVanish:
+  spigot: 14404

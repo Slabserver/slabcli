@@ -21,7 +21,8 @@ def request(method, server_id, endpoint, **kwargs):
     try:
         response = requests.request(
             method,
-            f"{ptero['api_url'].rstrip('/')}/{short_id}/{endpoint}",
+            # an empty endpoint means the server itself, whose URL doesn't end in a '/'
+            f"{ptero['api_url'].rstrip('/')}/{short_id}/{endpoint}".rstrip("/"),
             headers={
                 "Authorization": f"Bearer {ptero['api_token']}",
                 "Accept": "Application/vnd.pterodactyl.v1+json",
@@ -39,6 +40,24 @@ def request(method, server_id, endpoint, **kwargs):
 def get_state(server_id):
     """Return a server's current state: 'offline', 'starting', 'running' or 'stopping'."""
     return request("GET", server_id, "resources").json()["attributes"]["current_state"]
+
+
+def get_image(server_id):
+    """Return the Docker image a server runs in, which decides its Java version, e.g.
+    'ghcr.io/pterodactyl/yolks:java_21' - or None if the panel doesn't say."""
+    return request("GET", server_id, "").json()["attributes"].get("docker_image")
+
+
+def get_egg_images(server_id):
+    """Return the Docker images a server's egg lets it switch between, as {label: image}, e.g.
+    {"Java 25": "ghcr.io/pterodactyl/yolks:java_25"}."""
+    return request("GET", server_id, "startup").json()["meta"].get("docker_images") or {}
+
+
+def set_image(server_id, image):
+    """Switch a server to another of its egg's Docker images, e.g. for a newer Java. It's used from the server's next
+    start."""
+    request("PUT", server_id, "settings/docker-image", json={"docker_image": image})
 
 
 def power(env, servers, signal):

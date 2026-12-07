@@ -1,10 +1,10 @@
 import os
 import argparse
-import hashlib
 from slabcli import config
 from slabcli.core import sync
 from datetime import datetime, timezone
 from slabcli.common.cli import clifmt, abort_cli
+from slabcli.common.utils import file_checksum
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -93,12 +93,4 @@ def jar_files_match(cfg):
 def files_match(path1, path2):
     """Return True if two files have identical contents."""
     return file_checksum(path1) == file_checksum(path2)
-
-def file_checksum(path, algo="sha256", chunk_size=8192):
-    """Return a hash of a file's contents, read in chunks so a large .jar isn't loaded into memory all at once."""
-    h = hashlib.new(algo)
-    with open(path, "rb") as f:
-        while chunk := f.read(chunk_size):
-            h.update(chunk)
-    return h.hexdigest()
 

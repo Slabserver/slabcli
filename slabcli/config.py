@@ -5,6 +5,8 @@ from slabcli.common.cli import Abort
 
 logger = logging.getLogger(__name__)
 
+PLUGIN_SOURCES = ("modrinth", "github", "url", "spigot")  # where plugins.yml can say to get a plugin from
+
 def get_config_path():
     """Return where config.yml is: in the slabcli package folder, next to this file."""
     return files("slabcli").joinpath("config.yml")
@@ -20,7 +22,27 @@ def set_config(cfg):
     """Save cfg to config.yml in place of its current contents, e.g. to record when a push or pull last ran."""
     with get_config_path().open("w") as f:
         yaml.dump(cfg, f, default_flow_style=False)
-    
+
+def load_plugin_sources():
+    """Read plugins.yml (next to config.yml), which says where `slabcli bump plugins` downloads each plugin from,
+    returning {plugin name: source}, e.g. {"DiscordSRV": {"modrinth": "discordsrv"}}.
+
+    It's kept apart from config.yml as set_config rewrites that, which would lose plugins.yml's comments. Each entry
+    is checked first, so a typo stops SlabCLI rather than leaving that plugin out of date."""
+    with files("slabcli").joinpath("plugins.yml").open("r") as f:
+        sources = yaml.safe_load(f) or {}
+    if not isinstance(sources, dict):
+        raise Abort("plugins.yml must list plugins by name, each with its source on the lines below it")
+    for name, source in sources.items():
+        kinds = [key for key in source if key in PLUGIN_SOURCES] if isinstance(source, dict) else []
+        if len(kinds) != 1 or not all(source.values()):
+            raise Abort(f"{name} in plugins.yml needs exactly one of {', '.join(PLUGIN_SOURCES)}, with a value")
+        unknown = set(source) - {kinds[0], "asset"}
+        if unknown or ("asset" in source and kinds[0] != "github"):
+            raise Abort(f"{name} in plugins.yml has options it can't use: {', '.join(unknown) or 'asset'} - only "
+                        "github takes an asset")
+    return sources
+
 def get_path_list(cfg, key):
     """Return a list of paths from config.yml's replacements section, e.g. allowed_push_paths.
 

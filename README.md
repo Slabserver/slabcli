@@ -142,6 +142,27 @@ servers:
 
 
 
+## Bumping Servers and Plugins
+
+`slabcli bump servers <staging|production>` moves the Survival, Resource and Passage servers to Paper's newest build,
+and the Proxy to BungeeCord's newest build. A new Minecraft version's Paper builds are experimental (ALPHA, then BETA)
+for their first few weeks, and those are used too - add `--stable` to only use STABLE builds, or `--version 26.4` to
+pick the Minecraft version. If Paper needs a newer Java than a server's Docker image has, the server is switched to its
+egg's image for that Java, and `slabcli push` then offers to switch Production's servers to match.
+
+`slabcli bump plugins <staging|production>` checks each plugin in `slabcli/plugins.yml` for a newer `.jar`, and
+replaces it on every server that already has that plugin - so DiscordSRV is bumped on Survival, Resource and Passage,
+and Pl3xMap on Survival only. Plugins that aren't in `plugins.yml` are left as they are. Each plugin's entry says where
+it comes from:
+- `modrinth: <project>`: the newest version on Modrinth that's marked as working on the servers' Minecraft version
+- `github: <owner/repo>`: the newest GitHub release, with `asset: <regex>` to pick its `.jar` if it has several
+- `url: <link>`: a link that always serves the newest `.jar`, like a Jenkins `lastSuccessfulBuild`
+- `spigot: <resource id>`: paid plugins, which only a logged-in browser can download - SlabCLI just says when there's
+  a newer version, which `slabcli bump plugins <staging|production> --file <jar>` then installs wherever that plugin is
+
+Both show what they'd change and ask before changing it (or change nothing with `--dry-run`), then confirm what changed
+by checking the servers' `.jar` files again. Normally, bump Staging, test it, then `slabcli push` it to Production.
+
 ## Limitations
 
 Anything directly outside the file system of the server must be created ahead of time for a new 'Staging' server to work. This includes, but is probably not exclusive to:

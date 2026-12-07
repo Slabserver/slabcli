@@ -1,4 +1,5 @@
 import os
+import hashlib
 
 
 def file_has_extension(filename, extensions):
@@ -24,4 +25,12 @@ def substring_in_string(substrings, string):
         if substring in string:
             return True
     return False
+
+def file_checksum(path, algo="sha256", chunk_size=8192):
+    """Return a hash of a file's contents, read in chunks so a large .jar isn't loaded into memory all at once."""
+    h = hashlib.new(algo)
+    with open(path, "rb") as f:
+        while chunk := f.read(chunk_size):
+            h.update(chunk)
+    return h.hexdigest()
 

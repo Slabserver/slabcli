@@ -1,6 +1,6 @@
 import time as t
 from slabcli import config
-from slabcli.core import sync
+from slabcli.core import ptero, sync
 from slabcli.common.cli import clifmt, abort_cli
 from datetime import datetime, timezone
 
@@ -30,7 +30,21 @@ def run(args):
             if y != "y":
                 abort_cli(args.subcommand)
 
+    if not args.update_only:
+        match_java_images(args, cfg)
     sync.run(args, cfg)
+
+def match_java_images(args, cfg):
+    """Offer to switch each Production server to its Staging server's Docker image where they differ, as `slabcli bump
+    servers` may have moved Staging to a newer Java - which the server .jars being pushed will need."""
+    for name, staging_id in cfg["servers"].get("staging", {}).items():
+        production_id = cfg["servers"].get("production", {}).get(name)
+        staging_image = ptero.get_image(staging_id)
+        production_image = ptero.get_image(production_id) if production_id else None
+        if staging_image and production_image and staging_image != production_image:
+            print(clifmt.WARNING + f"SMP {name} runs {production_image}, but test-{name} runs {staging_image}")
+            if not args.dry_run and input(clifmt.WHITE + f"Switch SMP {name} to {staging_image}? (y/N) ") == "y":
+                ptero.set_image(production_id, staging_image)
 
 def print_cmd_info(args, cfg):
     """Print when Production was last pushed to and what a push will do, then (unless it's a dry run) pause for 11

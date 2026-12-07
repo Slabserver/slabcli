@@ -1,5 +1,5 @@
 import argparse
-from slabcli.commands import power, push, pull
+from slabcli.commands import bump, power, push, pull
 from slabcli.common.cli import Abort, abort_cli, clifmt
 
 def main():
@@ -22,7 +22,7 @@ def main():
         abort_cli(args.subcommand)
 
 def add_subcommands(parser: argparse.ArgumentParser):
-    """Set up the push, pull, stop, start, restart and status subcommands, each with its options and the function that runs it."""
+    """Set up the push, pull, bump, stop, start, restart and status subcommands, each with its options and the function that runs it."""
     subparsers = parser.add_subparsers(title='subcommands', dest='subcommand', required=True)
 
     # Push subcommand
@@ -34,6 +34,11 @@ def add_subcommands(parser: argparse.ArgumentParser):
     pull_parser = subparsers.add_parser('pull', help='Pull state of Production to Staging')
     pull.add_arguments(pull_parser)
     pull_parser.set_defaults(func=pull.run)
+
+    # Bump subcommand
+    bump_parser = subparsers.add_parser('bump', help='Update the Paper/BungeeCord server .jars or plugins of Staging or Production')
+    bump.add_arguments(bump_parser)
+    bump_parser.set_defaults(func=bump.run)
 
     # Stop subcommand
     stop_parser = subparsers.add_parser('stop', help='Stop Staging or Production servers')
